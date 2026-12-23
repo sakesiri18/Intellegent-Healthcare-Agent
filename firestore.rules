@@ -1,0 +1,366 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Global Hardened Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedSignedIn() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedSignedIn() && (
+        request.auth.token.email == 'sakesiri18@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isOptString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isReqString(data, key, minLen, maxLen) {
+      return (key in data) && (data[key] is string) && data[key].size() >= minLen && data[key].size() <= maxLen;
+    }
+
+    function isOwner(ownerId) {
+      return isVerifiedSignedIn() && ownerId == request.auth.uid;
+    }
+
+    // --- Entity Validation Blueprints (matched to firebase-blueprint.json) ---
+    function isValidStaffProfile(data) {
+      return data.keys().hasAll(['uid', 'displayName', 'email', 'role', 'department', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'email', 'role', 'department', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && isReqString(data, 'displayName', 1, 120)
+        && isReqString(data, 'email', 3, 160)
+        && data.role in ['coordinator', 'supervisor', 'admin']
+        && isReqString(data, 'department', 1, 80)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPatient(data) {
+      return data.keys().hasAll(['ownerId', 'mrn', 'fullName', 'dob', 'consentStatus', 'verificationStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'mrn', 'fullName', 'dob', 'phone', 'email', 'insuranceProvider', 'policyLast4', 'consentStatus', 'verificationStatus', 'intakeNotes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isReqString(data, 'mrn', 4, 32)
+        && data.mrn.matches('^[a-zA-Z0-9_\\-]+$')
+        && isReqString(data, 'fullName', 2, 120)
+        && isReqString(data, 'dob', 4, 20)
+        && isOptString(data, 'phone', 40)
+        && isOptString(data, 'email', 160)
+        && isOptString(data, 'insuranceProvider', 120)
+        && isOptString(data, 'policyLast4', 12)
+        && data.consentStatus in ['signed', 'pending', 'expired']
+        && data.verificationStatus in ['verified', 'pending_review', 'needs_info']
+        && isOptString(data, 'intakeNotes', 1200)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppointment(data) {
+      return data.keys().hasAll(['ownerId', 'patientId', 'patientName', 'clinician', 'department', 'visitType', 'scheduledAt', 'durationMin', 'status', 'reminderStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'patientId', 'patientName', 'clinician', 'department', 'visitType', 'scheduledAt', 'durationMin', 'status', 'reminderStatus', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.patientId)
+        && isReqString(data, 'patientName', 2, 120)
+        && isReqString(data, 'clinician', 2, 120)
+        && isReqString(data, 'department', 2, 80)
+        && isReqString(data, 'visitType', 2, 80)
+        && isReqString(data, 'scheduledAt', 4, 40)
+        && data.durationMin is int
+        && data.durationMin >= 10
+        && data.durationMin <= 240
+        && data.status in ['scheduled', 'confirmed', 'completed', 'cancelled']
+        && data.reminderStatus in ['not_sent', 'queued', 'sent']
+        && isOptString(data, 'notes', 800)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBillingInquiry(data) {
+      return data.keys().hasAll(['ownerId', 'patientName', 'referenceCode', 'payer', 'category', 'amountCents', 'status', 'summary', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'patientId', 'patientName', 'referenceCode', 'payer', 'category', 'amountCents', 'status', 'summary', 'draftReply', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isOptString(data, 'patientId', 128)
+        && isReqString(data, 'patientName', 2, 120)
+        && isReqString(data, 'referenceCode', 3, 32)
+        && data.referenceCode.matches('^[a-zA-Z0-9_\\-]+$')
+        && isReqString(data, 'payer', 1, 120)
+        && data.category in ['claim_status', 'copay_question', 'prior_auth', 'statement_dispute', 'coverage_check']
+        && data.amountCents is int
+        && data.amountCents >= 0
+        && data.amountCents <= 100000000
+        && data.status in ['open', 'drafted', 'escalated', 'resolved']
+        && isReqString(data, 'summary', 2, 1200)
+        && isOptString(data, 'draftReply', 2000)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminDocument(data) {
+      return data.keys().hasAll(['ownerId', 'patientName', 'title', 'docType', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'patientId', 'patientName', 'title', 'docType', 'status', 'extractedSummary', 'extractedPayer', 'policyLast4', 'fileName', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && isOptString(data, 'patientId', 128)
+        && isReqString(data, 'patientName', 1, 120)
+        && isReqString(data, 'title', 2, 160)
+        && data.docType in ['insurance_card', 'referral', 'intake_form', 'prior_auth', 'eob', 'other']
+        && data.status in ['pending_review', 'verified', 'flagged']
+        && isOptString(data, 'extractedSummary', 2000)
+        && isOptString(data, 'extractedPayer', 120)
+        && isOptString(data, 'policyLast4', 12)
+        && isOptString(data, 'fileName', 160)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidReviewTask(data) {
+      return data.keys().hasAll(['ownerId', 'taskType', 'priority', 'status', 'title', 'aiRationale', 'draftContent', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'taskType', 'priority', 'status', 'title', 'patientName', 'aiRationale', 'draftContent', 'privacyFlags', 'targetRef', 'reviewerNote', 'reviewedBy', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.taskType in ['patient_registration', 'appointment_reminder', 'insurance_verification', 'billing_reply', 'document_triage', 'appointment_schedule']
+        && data.priority in ['routine', 'high', 'urgent']
+        && data.status in ['pending_review', 'approved', 'rejected', 'escalated']
+        && isReqString(data, 'title', 2, 160)
+        && isOptString(data, 'patientName', 120)
+        && isReqString(data, 'aiRationale', 0, 1200)
+        && isReqString(data, 'draftContent', 0, 3000)
+        && isOptString(data, 'privacyFlags', 400)
+        && isOptString(data, 'targetRef', 128)
+        && isOptString(data, 'reviewerNote', 800)
+        && isOptString(data, 'reviewedBy', 128)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data) {
+      return data.keys().hasAll(['ownerId', 'actorId', 'actorEmail', 'action', 'entityType', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'actorId', 'actorEmail', 'action', 'entityType', 'entityId', 'summary', 'createdAt'])
+        && isValidId(data.ownerId)
+        && isValidId(data.actorId)
+        && isReqString(data, 'actorEmail', 3, 160)
+        && isReqString(data, 'action', 2, 80)
+        && data.entityType in ['patient', 'appointment', 'billing', 'document', 'review_task', 'system']
+        && isOptString(data, 'entityId', 128)
+        && isReqString(data, 'summary', 2, 600)
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // Trusted Admin Registry
+    match /admins/{adminId} {
+      allow get: if isVerifiedSignedIn() && isValidId(adminId) && (adminId == request.auth.uid || isAdmin());
+      allow list, create, update, delete: if false;
+    }
+
+    // Staff Profiles (PII isolated to owner or admin; role strictly non-escalatable)
+    match /staffProfiles/{userId} {
+      allow get: if isVerifiedSignedIn() && isValidId(userId) && (userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerifiedSignedIn()
+        && isValidId(userId)
+        && isValidStaffProfile(incoming())
+        && userId == request.auth.uid
+        && incoming().uid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (incoming().role == 'coordinator' || isAdmin());
+      allow update: if isVerifiedSignedIn()
+        && isValidId(userId)
+        && isValidStaffProfile(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (userId == request.auth.uid && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'department', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    // Patient Registration Records (PII isolated to owner or admin)
+    match /patients/{patientId} {
+      allow get: if isVerifiedSignedIn() && isValidId(patientId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedSignedIn()
+        && isValidId(patientId)
+        && isValidPatient(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedSignedIn()
+        && isValidId(patientId)
+        && isValidPatient(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'dob', 'phone', 'email', 'insuranceProvider', 'policyLast4', 'intakeNotes', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['consentStatus', 'verificationStatus', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isVerifiedSignedIn() && isValidId(patientId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // Appointments (atomic patient existence guard via existsAfter + terminal state lock)
+    match /appointments/{appointmentId} {
+      allow get: if isVerifiedSignedIn() && isValidId(appointmentId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedSignedIn()
+        && isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && existsAfter(/databases/$(database)/documents/patients/$(incoming().patientId));
+      allow update: if isVerifiedSignedIn()
+        && isValidId(appointmentId)
+        && isValidAppointment(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().patientId == existing().patientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId)
+            && !(existing().status in ['completed', 'cancelled'])
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reminderStatus', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['scheduledAt', 'durationMin', 'clinician', 'department', 'visitType', 'notes', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isVerifiedSignedIn() && isValidId(appointmentId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // Billing & Insurance Inquiries (with terminal state locking on resolved)
+    match /billingInquiries/{inquiryId} {
+      allow get: if isVerifiedSignedIn() && isValidId(inquiryId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedSignedIn()
+        && isValidId(inquiryId)
+        && isValidBillingInquiry(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedSignedIn()
+        && isValidId(inquiryId)
+        && isValidBillingInquiry(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId)
+            && existing().status != 'resolved'
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'draftReply', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['payer', 'category', 'amountCents', 'summary', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isVerifiedSignedIn() && isValidId(inquiryId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // Administrative Document Metadata
+    match /documents/{documentId} {
+      allow get: if isVerifiedSignedIn() && isValidId(documentId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedSignedIn()
+        && isValidId(documentId)
+        && isValidAdminDocument(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedSignedIn()
+        && isValidId(documentId)
+        && isValidAdminDocument(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId) && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['title', 'docType', 'extractedSummary', 'extractedPayer', 'policyLast4', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isVerifiedSignedIn() && isValidId(documentId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // Human-in-the-Loop Supervision Review Tasks (terminal lock on approved/rejected)
+    match /reviewTasks/{taskId} {
+      allow get: if isVerifiedSignedIn() && isValidId(taskId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedSignedIn()
+        && isValidId(taskId)
+        && isValidReviewTask(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().status == 'pending_review'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedSignedIn()
+        && isValidId(taskId)
+        && isValidReviewTask(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            isOwner(existing().ownerId)
+            && !(existing().status in ['approved', 'rejected'])
+            && (
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewerNote', 'reviewedBy', 'updatedAt']) ||
+              incoming().diff(existing()).affectedKeys().hasOnly(['draftContent', 'priority', 'privacyFlags', 'updatedAt'])
+            )
+          )
+        );
+      allow delete: if isVerifiedSignedIn() && isValidId(taskId) && (isOwner(existing().ownerId) || isAdmin());
+    }
+
+    // Append-Only Immutable Compliance Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isVerifiedSignedIn() && isValidId(logId) && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isVerifiedSignedIn() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow create: if isVerifiedSignedIn()
+        && isValidId(logId)
+        && isValidAuditLog(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().actorId == request.auth.uid
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+  }
+}
